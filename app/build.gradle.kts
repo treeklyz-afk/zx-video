@@ -31,6 +31,11 @@ android {
         noCompress += listOf("so")
     }
 
+    lint {
+        // APK is distributed directly; keep API 28 for the bundled executable runtime.
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
