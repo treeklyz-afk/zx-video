@@ -14,8 +14,8 @@ on:
       upload_release:
         description: 'Upload APK to GitHub Release (tag: apk)'
         required: false
-        type: boolean
         default: true
+        type: boolean
   push:
     branches: [ main, master ]
   release:
@@ -23,7 +23,6 @@ on:
 
 permissions:
   contents: write
-  packages: read
 
 concurrency:
   group: build-zx-apk-${{ github.ref }}
@@ -32,7 +31,7 @@ concurrency:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -60,6 +59,10 @@ jobs:
           gradle-version: '8.5'
           cache-read-only: false
 
+      - name: Fix gradlew permissions
+        run: |
+          chmod +x gradlew || true
+
       - name: Check Source Files Exist
         run: |
           set -euo pipefail
@@ -71,17 +74,17 @@ jobs:
           fi
           echo "✅ Android source files present."
 
-      - name: Download ZX Binary (V1/zx) & Setup libzx.so
+      - name: Download ZX Binary & Setup libzx.so
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ inputs.release_tag || 'V1' }}
-          ASSET: ${{ inputs.asset_name || 'zx' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/zxlib
           rm -rf /tmp/zxlib/*
 
+          REPO="${{ github.repository }}"
+          TAG="${{ inputs.release_tag || 'V1' }}"
+          ASSET="${{ inputs.asset_name || 'zx' }}"
           DIRECT_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
           FALLBACK_URL="https://github.com/treeklyz-afk/zx-video/releases/download/V1/zx"
 
@@ -99,13 +102,10 @@ jobs:
           }
 
           DOWNLOADED=""
-          # 1. Direct release URL (repo + tag + asset)
           if download_file "$DIRECT_URL" /tmp/zxlib/zx.bin; then
             DOWNLOADED="/tmp/zxlib/zx.bin"
-          # 2. Fixed fallback URL (treeklyz-afk/zx-video V1/zx)
           elif download_file "$FALLBACK_URL" /tmp/zxlib/zx.bin; then
             DOWNLOADED="/tmp/zxlib/zx.bin"
-          # 3. gh CLI fallback
           elif gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir /tmp/zxlib --clobber 2>/dev/null; then
             DOWNLOADED="$(find /tmp/zxlib -maxdepth 1 -type f | head -n 1)"
           fi
@@ -120,7 +120,6 @@ jobs:
           echo "Downloaded size: $(du -h "$DOWNLOADED" | cut -f1)"
           echo "Initial file type: $(file -b "$DOWNLOADED" || true)"
 
-          # Handle archive if someone uploaded zip/gz
           SRC="$DOWNLOADED"
           if file "$SRC" | grep -qi 'Zip archive'; then
             echo "ZIP detected, extracting..."
@@ -163,10 +162,8 @@ jobs:
           p = Path("app/build.gradle.kts")
           s = p.read_text()
 
-          # 1. targetSdk = 28 (PyInstaller onefile _MEI exec/dlopen bypass on Android 10+)
           s = re.sub(r'targetSdk\s*=\s*\d+', 'targetSdk = 28', s)
 
-          # 2. Prevent AGP stripping libzx.so
           if "keepDebugSymbols" not in s:
               s = re.sub(
                   r'(useLegacyPackaging\s*=\s*true)',
@@ -174,7 +171,6 @@ jobs:
                   s
               )
 
-          # 3. Add release signing config with debug keystore (installable release APK)
           if "signingConfigs" not in s:
               s = s.replace(
                   "buildTypes {",
@@ -198,10 +194,8 @@ jobs:
               )
 
           p.write_text(s)
-          print("✅ Patched app/build.gradle.kts:")
-          print(s)
+          print("✅ Patched app/build.gradle.kts")
           PY
-          echo "--- Final app/build.gradle.kts ---"
           cat app/build.gradle.kts
 
       - name: Build Debug & Release APK
@@ -271,11 +265,11 @@ jobs:
         if: ${{ inputs.upload_release != false }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           RELEASE_TAG="apk"
           RELEASE_TITLE="ZX Video APK Builds"
+          REPO="${{ github.repository }}"
 
           if ! gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --repo "$REPO" \
