@@ -301,10 +301,10 @@ class MainActivity : AppCompatActivity() {
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             request.setAllowedOverMetered(true)
             request.setAllowedOverRoaming(false)
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "ZXVideo/$fileName")
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "ZX/$fileName")
             val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val id = manager.enqueue(request)
-            ZxRunner.log(this, "DownloadManager queued id=$id file=Downloads/ZXVideo/$fileName")
+            ZxRunner.log(this, "DownloadManager queued id=$id file=Downloads/ZX/$fileName")
             Toast.makeText(this, "Download started: $fileName", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             ZxRunner.log(this, "Download enqueue failed: ${e.javaClass.name}: ${e.message ?: "no detail"}")

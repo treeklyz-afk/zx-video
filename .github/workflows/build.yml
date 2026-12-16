@@ -109,8 +109,12 @@ jobs:
           cp app/build/outputs/apk/debug/*.apk dist/ZXVideo-debug.apk
           cp app/build/outputs/apk/release/*.apk dist/ZXVideo-release.apk
           unzip -l dist/ZXVideo-debug.apk | grep 'lib/arm64-v8a/libzx.so'
+          unzip -l dist/ZXVideo-debug.apk | grep 'assets/runtime/arm64-v8a/libz.so.1'
           unzip -p dist/ZXVideo-debug.apk lib/arm64-v8a/libzx.so > /tmp/libzx.so
-          file /tmp/libzx.so | grep -qi ELF
+          unzip -p dist/ZXVideo-debug.apk assets/runtime/arm64-v8a/libz.so.1 > /tmp/libz.so.1
+          file /tmp/libzx.so | grep -qi 'ELF 64-bit.*ARM aarch64'
+          file /tmp/libz.so.1 | grep -qi 'ELF 64-bit.*ARM aarch64'
+          readelf -d /tmp/libz.so.1 | grep -F 'Library soname: [libz.so.1]'
           ls -lh dist/*.apk
 
       - name: Upload APK artifacts

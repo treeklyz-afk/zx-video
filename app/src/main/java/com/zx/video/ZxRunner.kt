@@ -7,7 +7,9 @@ import android.util.Log
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.net.InetAddress
 import java.net.HttpURLConnection
+import java.net.ServerSocket
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -21,9 +23,12 @@ object ZxRunner {
     private const val MAX_MEMORY_LINES = 800
     private const val MAX_LOG_BYTES = 1_500_000L
     private const val START_TIMEOUT_MS = 90_000L
-    const val PORT = 8080
+    @Volatile
+    var PORT = 8080
+        private set
     const val BASE_PATH = "/zx"
-    const val BASE_URL = "http://127.0.0.1:$PORT$BASE_PATH/"
+    val BASE_URL: String
+        get() = "http://127.0.0.1:$PORT$BASE_PATH/"
 
     private val logLock = Any()
     private val processLock = Any()
@@ -59,6 +64,7 @@ object ZxRunner {
         val dataDir = File(app.filesDir, "zx-data")
         val tmpDir = File(app.cacheDir, "zx-tmp")
         val mediaDir = File(dataDir, "media")
+        val runtimeLibDir = File(app.filesDir, "runtime-libs")
 
         record(app, onLog, "========== ZX engine startup ==========")
         record(app, onLog, "Time=${timestamp()} pid=${AndroidProcess.myPid()} sdk=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE}")
@@ -90,7 +96,7 @@ object ZxRunner {
             return fail(app, onLog, "Could not inspect libzx.so: ${describe(e)}", e)
         }
 
-        for (dir in listOf(dataDir, tmpDir, mediaDir)) {
+        for (dir in listOf(dataDir, tmpDir, mediaDir, runtimeLibDir)) {
             if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
                 return fail(app, onLog, "Could not create app directory: ${dir.absolutePath}")
             }
@@ -105,6 +111,17 @@ object ZxRunner {
             record(app, onLog, "WARNING: less than 120 MiB available for the one-file Python runtime extraction")
         }
 
+        val zlib = File(runtimeLibDir, "libz.so.1")
+        try {
+            val bundledZlibSize = app.assets.open("runtime/arm64-v8a/libz.so.1").use { source ->
+                zlib.outputStream().use { destination -> source.copyTo(destination) }
+            }
+            zlib.setReadable(true, true)
+            record(app, onLog, "Bundled Android zlib copied: ${zlib.absolutePath} bytes=$bundledZlibSize readable=${zlib.canRead()}")
+        } catch (e: Exception) {
+            return fail(app, onLog, "Cannot prepare required libz.so.1 from APK assets: ${describe(e)}", e)
+        }
+
         val executable = try {
             bin.setExecutable(true, false)
         } catch (e: Exception) {
@@ -112,6 +129,14 @@ object ZxRunner {
             false
         }
         record(app, onLog, "setExecutable result=$executable nowExecutable=${bin.canExecute()}")
+
+        val selectedPort = try {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        } catch (e: Exception) {
+            return fail(app, onLog, "Could not choose a free local port: ${describe(e)}", e)
+        }
+        PORT = selectedPort
+        record(app, onLog, "Selected free app-local port=$PORT")
 
         // Keep the invocation in sync with android-arm64/ZxRunner.kt shipped in the binary ZIP.
         // That wrapper does not pass --base; the server itself serves the /zx path.
@@ -137,7 +162,7 @@ object ZxRunner {
             env["PYTHONUNBUFFERED"] = "1"
             env["ZX_DATA_DIR"] = dataDir.absolutePath
             env["PATH"] = "${app.applicationInfo.nativeLibraryDir}:/system/bin:/system/xbin:/vendor/bin"
-            env["LD_LIBRARY_PATH"] = app.applicationInfo.nativeLibraryDir
+            env["LD_LIBRARY_PATH"] = "${runtimeLibDir.absolutePath}:${app.applicationInfo.nativeLibraryDir}"
             env.remove("_PYI_APPLICATION_HOME_DIR")
             env.remove("_PYI_PARENT_PROCESS_LEVEL")
             env.remove("_PYI_ARCHIVE_FILE")
@@ -169,6 +194,15 @@ object ZxRunner {
                     record(app, onLog, "Reading engine output failed: ${describe(e)}", e)
                 }
             }, "zx-engine-output").apply { isDaemon = true }.start()
+
+            Thread.sleep(300)
+            if (!isAlive(process)) {
+                val code = try { process.exitValue() } catch (_: Exception) { -999 }
+                lastError = "Engine process exited immediately (exit code $code)"
+                record(app, onLog, "ERROR: $lastError")
+                synchronized(processLock) { if (proc === process) proc = null }
+                return false
+            }
 
             waitForServer(app, process, generation, onLog)
         } catch (e: Exception) {
@@ -206,12 +240,33 @@ object ZxRunner {
                 connection.requestMethod = "GET"
                 val code = connection.responseCode
                 lastProbe = "HTTP $code from $BASE_URL"
-                record(context, onLog, "Readiness probe #$attempt: $lastProbe")
-                // Any HTTP response proves a server answered; an HTTP error is surfaced in the UI instead of
-                // being misreported as an executable launch failure.
-                if (code in 100..599) {
+                if (attempt == 1 || code in 200..399 || attempt % 10 == 0) {
+                    record(context, onLog, "Readiness probe #$attempt: $lastProbe")
+                }
+                if (!isAlive(process)) {
+                    val exitCode = try { process.exitValue() } catch (_: Exception) { -999 }
+                    lastError = "Engine process exited while checking HTTP readiness (exit code $exitCode)"
+                    record(context, onLog, "ERROR: $lastError; ignoring localhost reply from a different process")
+                    synchronized(processLock) { if (proc === process) proc = null }
+                    return false
+                }
+                if (code in 200..399) {
                     record(context, onLog, "Engine HTTP endpoint is reachable after ${(System.currentTimeMillis() - startedAt) / 1000}s")
                     return true
+                }
+                if (code == 401 || code == 403) {
+                    lastError = "Unexpected HTTP $code from the selected localhost port; refusing to open another service as ZX Video"
+                    record(context, onLog, "ERROR: $lastError (the engine is configured with --no-auth)")
+                    try { process.destroy() } catch (_: Exception) {}
+                    synchronized(processLock) { if (proc === process) proc = null }
+                    return false
+                }
+                if (code == 404) {
+                    lastError = "ZX server responded, but dashboard route $BASE_PATH returned HTTP 404"
+                    record(context, onLog, "ERROR: $lastError")
+                    try { process.destroy() } catch (_: Exception) {}
+                    synchronized(processLock) { if (proc === process) proc = null }
+                    return false
                 }
             } catch (e: Exception) {
                 lastProbe = "${e.javaClass.simpleName}: ${e.message ?: "no detail"}"
