@@ -26,7 +26,7 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ inputs.release_tag || 'V1' }}
-  ASSET_NAME: ${{ inputs.asset_name || 'zx' }}
+  ASSET_NAME: ${{ inputs.asset_name || 'android-arm64.zip' }}
 
 jobs:
   build-apk:
