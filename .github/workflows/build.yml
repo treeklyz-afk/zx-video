@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag jisme zx/libzx.so upload hai'
-        required: true
-        default: 'zx'
+        description: 'Release tag (default: V1)'
+        required: false
+        default: 'V1'
       asset_name:
-        description: 'Release asset ka naam (zx ya libzx.so)'
+        description: 'Asset name in release (default: zx)'
         required: false
         default: 'zx'
       upload_release:
-        description: 'APK ko Release tag apk me upload karein?'
+        description: 'Upload APK to GitHub Release (tag: apk)'
         required: false
         type: boolean
         default: true
@@ -60,110 +60,87 @@ jobs:
           gradle-version: '8.5'
           cache-read-only: false
 
-      - name: Download ZX binary from GitHub Release
+      - name: Check Source Files Exist
+        run: |
+          set -euo pipefail
+          if [ ! -f "app/build.gradle.kts" ] || [ ! -f "app/src/main/AndroidManifest.xml" ]; then
+            echo "❌ Android source files missing!"
+            echo "Pehle 'Generate Android Source' workflow (source.yaml) run karein,"
+            echo "fir yeh build.yml run karein."
+            exit 1
+          fi
+          echo "✅ Android source files present."
+
+      - name: Download ZX Binary (V1/zx) & Setup libzx.so
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG: ${{ inputs.release_tag || 'zx' }}
+          TAG: ${{ inputs.release_tag || 'V1' }}
           ASSET: ${{ inputs.asset_name || 'zx' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/zxlib
-          rm -rf /tmp/zxlib/* /tmp/zxlib/extracted
+          rm -rf /tmp/zxlib/*
 
-          download_asset() {
-            local tag="$1"
-            local pattern="$2"
-            echo "Trying release '$tag' asset '$pattern'..."
-            rm -rf /tmp/zxlib/try
-            mkdir -p /tmp/zxlib/try
-            if gh release download "$tag" --repo "$REPO" --pattern "$pattern" --dir /tmp/zxlib/try --clobber 2>/dev/null; then
-              if [ -n "$(ls -A /tmp/zxlib/try 2>/dev/null)" ]; then
-                cp -f /tmp/zxlib/try/* /tmp/zxlib/
+          DIRECT_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
+          FALLBACK_URL="https://github.com/treeklyz-afk/zx-video/releases/download/V1/zx"
+
+          download_file() {
+            local url="$1"
+            local out="$2"
+            echo "→ Trying: $url"
+            if curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"; then
+              if [ -s "$out" ]; then
                 return 0
               fi
             fi
+            rm -f "$out"
             return 1
           }
 
-          FOUND=0
-          # 1. Requested tag + requested asset name (default: zx)
-          if download_asset "$TAG" "$ASSET"; then FOUND=1; fi
-
-          # 2. Same tag, common fallback names
-          if [ "$FOUND" -eq 0 ]; then
-            for name in libzx.so zx "zx.*" "libzx*.so" "*.so" "*"; do
-              if download_asset "$TAG" "$name"; then FOUND=1; break; fi
-            done
+          DOWNLOADED=""
+          # 1. Direct release URL (repo + tag + asset)
+          if download_file "$DIRECT_URL" /tmp/zxlib/zx.bin; then
+            DOWNLOADED="/tmp/zxlib/zx.bin"
+          # 2. Fixed fallback URL (treeklyz-afk/zx-video V1/zx)
+          elif download_file "$FALLBACK_URL" /tmp/zxlib/zx.bin; then
+            DOWNLOADED="/tmp/zxlib/zx.bin"
+          # 3. gh CLI fallback
+          elif gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir /tmp/zxlib --clobber 2>/dev/null; then
+            DOWNLOADED="$(find /tmp/zxlib -maxdepth 1 -type f | head -n 1)"
           fi
 
-          # 3. Scan all releases if tag not found
-          if [ "$FOUND" -eq 0 ]; then
-            echo "Tag '$TAG' asset not found. Scanning all releases..."
-            mapfile -t RELEASES < <(gh release list --repo "$REPO" --limit 30 --json tagName -q '.[].tagName')
-            for r in "${RELEASES[@]}"; do
-              for name in "$ASSET" libzx.so zx "*.so" "*"; do
-                if download_asset "$r" "$name"; then
-                  TAG="$r"
-                  FOUND=1
-                  break 2
-                fi
-              done
-            done
-          fi
-
-          if [ "$FOUND" -eq 0 ]; then
-            if [ -f "app/src/main/jniLibs/arm64-v8a/libzx.so" ]; then
-              echo "Release asset not found, using existing repo file."
-              file app/src/main/jniLibs/arm64-v8a/libzx.so
-              exit 0
-            fi
-            echo "❌ ERROR: Koi zx/libzx.so release asset nahi mila!"
-            echo "GitHub Release (default tag: zx) me 'zx' binary upload karein."
+          if [ -z "$DOWNLOADED" ] || [ ! -f "$DOWNLOADED" ]; then
+            echo "❌ ERROR: Binary download failed from:"
+            echo "   $DIRECT_URL"
+            echo "   $FALLBACK_URL"
             exit 1
           fi
 
-          echo "Downloaded files:"
-          ls -lh /tmp/zxlib
+          echo "Downloaded size: $(du -h "$DOWNLOADED" | cut -f1)"
+          echo "Initial file type: $(file -b "$DOWNLOADED" || true)"
 
-          # Pick best candidate (zx / libzx.so / *.so / ELF)
-          SRC=""
-          for cand in /tmp/zxlib/zx /tmp/zxlib/libzx.so /tmp/zxlib/*.so; do
-            if [ -f "$cand" ]; then SRC="$cand"; break; fi
-          done
-
-          if [ -z "$SRC" ]; then
-            while IFS= read -r cand; do
-              if file "$cand" | grep -qiE 'ELF|Zip archive|gzip compressed'; then
-                SRC="$cand"
-                break
-              fi
-            done < <(find /tmp/zxlib -maxdepth 1 -type f)
-          fi
-
-          if [ -z "$SRC" ]; then
-            echo "❌ ERROR: Downloaded asset me valid file nahi mili"
-            exit 1
-          fi
-
-          echo "Selected asset: $SRC"
-
-          # Handle ZIP / GZIP if user uploaded archive
+          # Handle archive if someone uploaded zip/gz
+          SRC="$DOWNLOADED"
           if file "$SRC" | grep -qi 'Zip archive'; then
             echo "ZIP detected, extracting..."
-            mkdir -p /tmp/zxlib/extracted
-            unzip -o "$SRC" -d /tmp/zxlib/extracted >/dev/null
-            SRC="$(find /tmp/zxlib/extracted -type f \( -name 'libzx.so' -o -name 'zx' -o -name '*.so' \) | head -n 1)"
-            [ -n "$SRC" ] || SRC="$(find /tmp/zxlib/extracted -type f | head -n 1)"
+            mkdir -p /tmp/zxlib/extract
+            unzip -o "$SRC" -d /tmp/zxlib/extract >/dev/null
+            SRC="$(find /tmp/zxlib/extract -type f \( -name 'libzx.so' -o -name 'zx' -o -name '*.so' \) | head -n 1)"
           elif file "$SRC" | grep -qi 'gzip compressed'; then
             echo "GZIP detected, extracting..."
-            gunzip -c "$SRC" > /tmp/zxlib/zx.bin
-            SRC="/tmp/zxlib/zx.bin"
+            gunzip -c "$SRC" > /tmp/zxlib/zx.unpacked
+            SRC="/tmp/zxlib/zx.unpacked"
           fi
 
-          echo "File type check:"
-          file "$SRC" || true
-          if ! file "$SRC" | grep -qi 'ELF'; then
+          if [ -z "$SRC" ] || [ ! -f "$SRC" ]; then
+            echo "❌ ERROR: Extracted binary not found."
+            exit 1
+          fi
+
+          FTYPE="$(file -b "$SRC" || true)"
+          echo "Final file type: $FTYPE"
+          if ! echo "$FTYPE" | grep -qi 'ELF'; then
             echo "❌ ERROR: Downloaded file ELF binary nahi hai!"
             head -c 300 "$SRC" || true
             exit 1
@@ -173,11 +150,11 @@ jobs:
           cp -f "$SRC" app/src/main/jniLibs/arm64-v8a/libzx.so
           chmod 755 app/src/main/jniLibs/arm64-v8a/libzx.so
 
-          echo "Placed libzx.so:"
+          echo "✅ Placed: app/src/main/jniLibs/arm64-v8a/libzx.so"
           ls -lh app/src/main/jniLibs/arm64-v8a/libzx.so
           echo "SHA256: $(sha256sum app/src/main/jniLibs/arm64-v8a/libzx.so)"
 
-      - name: Patch Gradle (keep libzx.so unstripped + sign release)
+      - name: Patch Gradle (targetSdk 28 + no strip + sign release)
         run: |
           python3 - <<'PY'
           import re
@@ -186,7 +163,10 @@ jobs:
           p = Path("app/build.gradle.kts")
           s = p.read_text()
 
-          # Prevent AGP from stripping/corrupting PyInstaller ELF
+          # 1. targetSdk = 28 (PyInstaller onefile _MEI exec/dlopen bypass on Android 10+)
+          s = re.sub(r'targetSdk\s*=\s*\d+', 'targetSdk = 28', s)
+
+          # 2. Prevent AGP stripping libzx.so
           if "keepDebugSymbols" not in s:
               s = re.sub(
                   r'(useLegacyPackaging\s*=\s*true)',
@@ -194,7 +174,7 @@ jobs:
                   s
               )
 
-          # Add release signing config using debug keystore (installable release APK)
+          # 3. Add release signing config with debug keystore (installable release APK)
           if "signingConfigs" not in s:
               s = s.replace(
                   "buildTypes {",
@@ -218,16 +198,16 @@ jobs:
               )
 
           p.write_text(s)
-          print("PATCHED app/build.gradle.kts:")
+          print("✅ Patched app/build.gradle.kts:")
           print(s)
           PY
+          echo "--- Final app/build.gradle.kts ---"
           cat app/build.gradle.kts
 
       - name: Build Debug & Release APK
         run: |
           set -euo pipefail
 
-          # Ensure debug keystore exists for release signing
           mkdir -p "$HOME/.android"
           if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair -v \
@@ -280,7 +260,7 @@ jobs:
           fi
           ls -lh dist
 
-      - name: Upload APK artifacts
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ZXVideo-APK-${{ github.run_number }}
@@ -306,3 +286,4 @@ jobs:
 
           gh release upload "$RELEASE_TAG" dist/*.apk --repo "$REPO" --clobber
           echo "✅ APK uploaded to Release tag: $RELEASE_TAG"
+          echo "Download URL: https://github.com/${REPO}/releases/download/apk/ZXVideo-release.apk"
