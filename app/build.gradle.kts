@@ -24,6 +24,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += "**/libzx.so"
+            keepDebugSymbols += "**/libandroid-support.so"
         }
     }
 

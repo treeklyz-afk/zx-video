@@ -75,6 +75,12 @@ object ZxRunner {
         record(app, onLog, "filesDir=${app.filesDir.absolutePath}")
         record(app, onLog, "cacheDir=${app.cacheDir.absolutePath}")
 
+        val supportLib = File(app.applicationInfo.nativeLibraryDir, "libandroid-support.so")
+        record(app, onLog, "Android compatibility library=${supportLib.absolutePath} exists=${supportLib.exists()} readable=${supportLib.canRead()}")
+        if (!supportLib.isFile || !supportLib.canRead()) {
+            return fail(app, onLog, "Required libandroid-support.so is not packaged for arm64-v8a")
+        }
+
         if (!bin.exists() || !bin.isFile) {
             return fail(app, onLog, "libzx.so is missing from the installed APK native library directory")
         }
@@ -162,7 +168,7 @@ object ZxRunner {
             env["PYTHONUNBUFFERED"] = "1"
             env["ZX_DATA_DIR"] = dataDir.absolutePath
             env["PATH"] = "${app.applicationInfo.nativeLibraryDir}:/system/bin:/system/xbin:/vendor/bin"
-            env["LD_LIBRARY_PATH"] = "${runtimeLibDir.absolutePath}:${app.applicationInfo.nativeLibraryDir}"
+            env["LD_LIBRARY_PATH"] = "${app.applicationInfo.nativeLibraryDir}:${runtimeLibDir.absolutePath}"
             env.remove("_PYI_APPLICATION_HOME_DIR")
             env.remove("_PYI_PARENT_PROCESS_LEVEL")
             env.remove("_PYI_ARCHIVE_FILE")
