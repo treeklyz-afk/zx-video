@@ -1,0 +1,647 @@
+name: Generate Android Source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate-source:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate Android Project Files
+        run: |
+          mkdir -p app/src/main/java/com/zx/video
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+
+          # Keep folder in git even if libzx.so not yet uploaded
+          touch app/src/main/jniLibs/arm64-v8a/.gitkeep
+
+          # ── .gitignore ──
+          cat > .gitignore <<'EOF_GIT'
+          .gradle/
+          build/
+          app/build/
+          local.properties
+          *.iml
+          .idea/
+          captures/
+          .DS_Store
+          EOF_GIT
+
+          # ── gradle.properties ──
+          cat > gradle.properties <<'EOF_PROP'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF_PROP
+
+          # ── settings.gradle.kts ──
+          cat > settings.gradle.kts <<'EOF_SET'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ZXVideo"
+          include(":app")
+          EOF_SET
+
+          # ── Root build.gradle.kts ──
+          cat > build.gradle.kts <<'EOF_ROOT'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF_ROOT
+
+          # ── app/build.gradle.kts ──
+          cat > app/build.gradle.kts <<'EOF_APP'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.zx.video"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.zx.video"
+                  minSdk = 24
+                  // IMPORTANT: targetSdk 28 keeps execution/dlopen of PyInstaller onefile
+                  // extracted runtime working on Android 10+ (W^X bypass for Termux-style ELF).
+                  targetSdk = 28
+                  versionCode = 1
+                  versionName = "3.4.2"
+
+                  ndk {
+                      abiFilters += listOf("arm64-v8a")
+                  }
+              }
+
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+
+              androidResources {
+                  noCompress += listOf("so")
+              }
+
+              buildTypes {
+                  debug {
+                      isMinifyEnabled = false
+                  }
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.webkit:webkit:1.10.0")
+          }
+          EOF_APP
+
+          # ── app/proguard-rules.pro ──
+          cat > app/proguard-rules.pro <<'EOF_PRO'
+          -keep class com.zx.video.** { *; }
+          EOF_PRO
+
+          # ── AndroidManifest.xml ──
+          cat > app/src/main/AndroidManifest.xml <<'EOF_MAN'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+                  android:maxSdkVersion="28" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+                  android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.ZXVideo"
+                  android:extractNativeLibs="true"
+                  android:usesCleartextTraffic="true"
+                  android:networkSecurityConfig="@xml/network_security_config"
+                  android:hardwareAccelerated="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_MAN
+
+          # ── network_security_config.xml ──
+          cat > app/src/main/res/xml/network_security_config.xml <<'EOF_NET'
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="true">
+                  <trust-anchors>
+                      <certificates src="system" />
+                  </trust-anchors>
+              </base-config>
+              <domain-config cleartextTrafficPermitted="true">
+                  <domain includeSubdomains="true">127.0.0.1</domain>
+                  <domain includeSubdomains="true">localhost</domain>
+              </domain-config>
+          </network-security-config>
+          EOF_NET
+
+          # ── strings.xml ──
+          cat > app/src/main/res/values/strings.xml <<'EOF_STR'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">ZX Video</string>
+          </resources>
+          EOF_STR
+
+          # ── themes.xml ──
+          cat > app/src/main/res/values/themes.xml <<'EOF_THM'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources xmlns:tools="http://schemas.android.com/tools">
+              <style name="Theme.ZXVideo" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="android:windowBackground">#090b14</item>
+                  <item name="android:statusBarColor">#090b14</item>
+                  <item name="android:navigationBarColor">#090b14</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          </resources>
+          EOF_THM
+
+          # ── Vector App Icon (no binary PNG needed) ──
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF_ICO'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#0B1020"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#9568FF"
+                  android:pathData="M20,34h40l-20,20 20,20h-40l-20,-20z" />
+              <path
+                  android:fillColor="#2685ED"
+                  android:pathData="M68,28v52l24,-26z" />
+          </vector>
+          EOF_ICO
+
+          # ── activity_main.xml ──
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF_LAY'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#090b14">
+
+              <WebView
+                  android:id="@+id/webView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:visibility="invisible" />
+
+              <LinearLayout
+                  android:id="@+id/loadingContainer"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:orientation="vertical"
+                  android:gravity="center"
+                  android:padding="28dp"
+                  android:background="#090b14">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="ZX VIDEO"
+                      android:textColor="#B996FF"
+                      android:textSize="34sp"
+                      android:textStyle="bold"
+                      android:letterSpacing="0.08" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Embedded yt-dlp + FFmpeg Engine"
+                      android:textColor="#7A86A6"
+                      android:textSize="12sp"
+                      android:layout_marginTop="4dp"
+                      android:layout_marginBottom="28dp" />
+
+                  <ProgressBar
+                      android:id="@+id/progressBar"
+                      style="?android:attr/progressBarStyleHorizontal"
+                      android:layout_width="220dp"
+                      android:layout_height="5dp"
+                      android:indeterminate="true"
+                      android:indeterminateTint="#9568FF" />
+
+                  <TextView
+                      android:id="@+id/loadingText"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Starting ZX binary..."
+                      android:textColor="#9BA7C2"
+                      android:textSize="14sp"
+                      android:layout_marginTop="18dp"
+                      android:gravity="center" />
+
+                  <Button
+                      android:id="@+id/retryBtn"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Retry Start"
+                      android:textColor="#FFFFFF"
+                      android:backgroundTint="#9568FF"
+                      android:layout_marginTop="20dp"
+                      android:visibility="gone" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF_LAY
+
+          # ── ZxRunner.kt ──
+          cat > app/src/main/java/com/zx/video/ZxRunner.kt <<'EOF_ZR'
+          package com.zx.video
+
+          import android.content.Context
+          import android.util.Log
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          object ZxRunner {
+              private const val TAG = "ZX_RUNNER"
+              const val PORT = 8080
+              const val BASE_PATH = "/zx"
+              const val BASE_URL = "http://127.0.0.1:$PORT$BASE_PATH/"
+
+              @Volatile
+              private var proc: Process? = null
+
+              @Synchronized
+              fun start(context: Context, onLog: (String) -> Unit = {}): Boolean {
+                  val existing = proc
+                  if (existing != null && isAlive(existing)) {
+                      onLog("ZX already running")
+                      return true
+                  }
+
+                  val bin = File(context.applicationInfo.nativeLibraryDir, "libzx.so")
+                  if (!bin.exists()) {
+                      onLog("ERROR: libzx.so missing in nativeLibraryDir")
+                      onLog("nativeLibraryDir = ${context.applicationInfo.nativeLibraryDir}")
+                      return false
+                  }
+
+                  try {
+                      bin.setExecutable(true, false)
+                  } catch (_: Exception) {}
+
+                  val dataDir = File(context.filesDir, "zx-data").apply { mkdirs() }
+                  val mediaDir = File(dataDir, "media").apply { mkdirs() }
+                  val tmpDir = File(context.cacheDir, "zx-tmp").apply { mkdirs() }
+
+                  val cmd = listOf(
+                      bin.absolutePath,
+                      "serve",
+                      "--host", "127.0.0.1",
+                      "--port", PORT.toString(),
+                      "--data", dataDir.absolutePath,
+                      "--base", BASE_PATH,
+                      "--no-auth"
+                  )
+
+                  onLog("CMD: ${cmd.joinToString(" ")}")
+
+                  return try {
+                      val pb = ProcessBuilder(cmd)
+                      pb.directory(dataDir)
+                      pb.redirectErrorStream(true)
+
+                      val env = pb.environment()
+                      env["HOME"] = dataDir.absolutePath
+                      env["TMPDIR"] = tmpDir.absolutePath
+                      env["TEMP"] = tmpDir.absolutePath
+                      env["TMP"] = tmpDir.absolutePath
+                      env["PYTHONUNBUFFERED"] = "1"
+                      env["ZX_DATA_DIR"] = dataDir.absolutePath
+                      env["PATH"] = "${context.applicationInfo.nativeLibraryDir}:/system/bin:/system/xbin:/vendor/bin"
+                      env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+
+                      val p = pb.start()
+                      proc = p
+
+                      // Drain output continuously so pipe never blocks
+                      Thread {
+                          try {
+                              p.inputStream.bufferedReader().useLines { lines ->
+                                  lines.forEach { line ->
+                                      Log.d(TAG, line)
+                                      onLog(line)
+                                  }
+                              }
+                          } catch (_: Exception) {}
+                      }.apply { isDaemon = true }.start()
+
+                      // Wait for HTTP server ready (max 25 seconds)
+                      if (waitForServer(onLog)) {
+                          true
+                      } else {
+                          if (!isAlive(p)) {
+                              onLog("Process exited early: ${p.exitValue()}")
+                          } else {
+                              onLog("Server timeout on port $PORT")
+                          }
+                          stop()
+                          false
+                      }
+                  } catch (e: Exception) {
+                      Log.e(TAG, "Start failed", e)
+                      onLog("Exception: ${e.localizedMessage}")
+                      proc = null
+                      false
+                  }
+              }
+
+              private fun isAlive(p: Process): Boolean {
+                  return try {
+                      p.exitValue()
+                      false
+                  } catch (_: IllegalThreadStateException) {
+                      true
+                  }
+              }
+
+              private fun waitForServer(onLog: (String) -> Unit): Boolean {
+                  val target = URL(BASE_URL)
+                  for (i in 1..50) {
+                      val p = proc
+                      if (p != null && !isAlive(p)) return false
+
+                      try {
+                          val conn = target.openConnection() as HttpURLConnection
+                          conn.connectTimeout = 400
+                          conn.readTimeout = 400
+                          conn.requestMethod = "GET"
+                          val code = conn.responseCode
+                          conn.disconnect()
+                          if (code in 200..399) {
+                              onLog("✅ Server ready (${i * 500}ms)")
+                              return true
+                          }
+                      } catch (_: Exception) {}
+
+                      try { Thread.sleep(500) } catch (_: InterruptedException) {}
+                  }
+                  return false
+              }
+
+              @Synchronized
+              fun stop() {
+                  try {
+                      proc?.destroy()
+                  } catch (_: Exception) {}
+                  proc = null
+              }
+          }
+          EOF_ZR
+
+          # ── MainActivity.kt ──
+          cat > app/src/main/java/com/zx/video/MainActivity.kt <<'EOF_MA'
+          package com.zx.video
+
+          import android.annotation.SuppressLint
+          import android.app.DownloadManager
+          import android.content.Context
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Environment
+          import android.util.Log
+          import android.view.KeyEvent
+          import android.view.View
+          import android.webkit.CookieManager
+          import android.webkit.DownloadListener
+          import android.webkit.URLUtil
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var webView: WebView
+              private lateinit var loadingContainer: LinearLayout
+              private lateinit var loadingText: TextView
+              private lateinit var retryBtn: Button
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  webView = findViewById(R.id.webView)
+                  loadingContainer = findViewById(R.id.loadingContainer)
+                  loadingText = findViewById(R.id.loadingText)
+                  retryBtn = findViewById(R.id.retryBtn)
+
+                  setupWebView()
+                  retryBtn.setOnClickListener { startEngineAndLoad() }
+
+                  startEngineAndLoad()
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              private fun setupWebView() {
+                  val s: WebSettings = webView.settings
+                  s.javaScriptEnabled = true
+                  s.domStorageEnabled = true
+                  s.databaseEnabled = true
+                  s.allowFileAccess = true
+                  s.allowContentAccess = true
+                  s.mediaPlaybackRequiresUserGesture = false
+                  s.useWideViewPort = true
+                  s.loadWithOverviewMode = true
+                  s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                  s.cacheMode = WebSettings.LOAD_DEFAULT
+                  s.setSupportZoom(true)
+                  s.builtInZoomControls = true
+                  s.displayZoomControls = false
+
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+                  webView.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                          val uri = request?.url ?: return false
+                          val host = uri.host ?: ""
+                          // Keep localhost inside WebView
+                          if (host == "127.0.0.1" || host == "localhost") return false
+                          // External links open inside WebView as well (or browser if needed)
+                          return false
+                      }
+
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          super.onPageFinished(view, url)
+                          loadingContainer.visibility = View.GONE
+                          webView.visibility = View.VISIBLE
+                      }
+
+                      override fun onReceivedError(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                          error: android.webkit.WebResourceError?
+                      ) {
+                          super.onReceivedError(view, request, error)
+                          if (request?.url?.host in listOf("127.0.0.1", "localhost")) {
+                              loadingText.text = "Load error: ${error?.description}"
+                              loadingContainer.visibility = View.VISIBLE
+                              retryBtn.visibility = View.VISIBLE
+                          }
+                      }
+                  }
+
+                  webView.webChromeClient = object : WebChromeClient() {
+                      override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                          Log.d("ZX_WEB", "${msg?.message()} @ ${msg?.lineNumber()}")
+                          return true
+                      }
+                  }
+
+                  // Handle "Save" links (/download/...) from ZX dashboard
+                  webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                      try {
+                          val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                          val req = DownloadManager.Request(Uri.parse(url))
+                          req.setMimeType(mimeType)
+                          req.addRequestHeader("User-Agent", userAgent)
+                          req.setTitle(fileName)
+                          req.setDescription("ZX Video Download")
+                          req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                          req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "ZXVideo/$fileName")
+                          val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                          dm.enqueue(req)
+                          Toast.makeText(this, "Saving: $fileName", Toast.LENGTH_SHORT).show()
+                      } catch (e: Exception) {
+                          Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                      }
+                  })
+              }
+
+              private fun startEngineAndLoad() {
+                  retryBtn.visibility = View.GONE
+                  loadingContainer.visibility = View.VISIBLE
+                  webView.visibility = View.INVISIBLE
+                  loadingText.text = "Starting embedded ZX engine...\nFirst run may take 5–10 seconds."
+
+                  Thread {
+                      val ok = ZxRunner.start(this) { line ->
+                          Log.d("ZX_LOG", line)
+                      }
+
+                      runOnUiThread {
+                          if (ok) {
+                              loadingText.text = "Engine ready. Loading dashboard..."
+                              webView.loadUrl(ZxRunner.BASE_URL)
+                          } else {
+                              loadingText.text = "❌ ZX engine start nahi hua.\nCheck logcat tag: ZX_RUNNER / ZX_LOG"
+                              retryBtn.visibility = View.VISIBLE
+                          }
+                      }
+                  }.start()
+              }
+
+              override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+                  if (keyCode == KeyEvent.KEYCODE_BACK && this::webView.isInitialized && webView.canGoBack()) {
+                      webView.goBack()
+                      return true
+                  }
+                  return super.onKeyDown(keyCode, event)
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  if (this::webView.isInitialized) webView.onPause()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (this::webView.isInitialized) webView.onResume()
+              }
+
+              override fun onDestroy() {
+                  ZxRunner.stop()
+                  super.onDestroy()
+              }
+          }
+          EOF_MA
+
+          echo "✅ All source files generated."
+
+      - name: Commit and Push to Repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Auto-generate ZX Video Android app source"
+            git push
+          fi
